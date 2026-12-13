@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How KeyFinder hears a key</title>
+<meta name="claude:search" content="An illustrated explainer of how the open-source KeyFinder library estimates the musical key of a recording, from filtering and FFT to a 72-band chromagram and tone-profile matching. A live miniature of the classifier lets you pick a musical example, detune it and widen the spectral windows, and watch the key ranking change. It also summarizes the original 2011 report's results and lists the algorithm's weak spots and ideas for improving it.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Spectral:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf2);--soft:light-dark(#5d5f6b,#a3a5b6);--line:light-dark(#e3e4ea,#262838);--panel:light-dark(#f3f4f7,#151726);--acc:light-dark(#1d2bd8,#8d96ff);--acc2:light-dark(#e3e6ff,#1d2160);--warn:light-dark(#b4361b,#ff8a6b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Spectral,Georgia,serif;font-weight:600;line-height:1.08;margin:0 0 .5em}
+h1{font-size:clamp(34px,5vw,52px)}h2{font-size:clamp(26px,3.4vw,36px);margin-top:.2em}h3{font-size:21px;margin-top:1.4em}
+p{margin:0 0 1em;max-width:68ch}
+a{color:var(--acc)}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.alt{background:var(--panel)}
+.lede{font-size:19px;color:var(--soft);max-width:62ch}
+.nav{display:flex;gap:18px;flex-wrap:nowrap;overflow-x:auto;padding:10px max(5vw,16px);border-bottom:1px solid var(--line);font-size:14px}
+.nav a{flex:none;text-decoration:none;color:var(--soft)}.nav a:hover{color:var(--acc)}
+.hero{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(20px,4vw,56px);align-items:start}
+@media(max-width:900px){.hero{grid-template-columns:minmax(0,1fr)}}
+.demo{background:var(--panel);border-radius:14px;padding:clamp(14px,2.4vw,26px)}
+.ctl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 20px;margin-bottom:18px}
+@media(max-width:520px){.ctl{grid-template-columns:minmax(0,1fr)}}
+label{font-size:14px;color:var(--soft);display:block}
+select,input[type=range]{width:100%;font:16px Inter,sans-serif;min-height:44px;accent-color:var(--acc)}
+select{padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.chk{display:flex;align-items:center;gap:10px;min-height:44px;font-size:15px;color:var(--ink)}
+.chk input{width:22px;height:22px;accent-color:var(--acc)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.val{color:var(--ink);font-weight:600}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px}
+@media(max-width:620px){.cols{grid-template-columns:minmax(0,1fr)}}
+.chroma{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px;align-items:end;height:150px}
+.chroma div{background:var(--acc);border-radius:3px 3px 0 0;min-height:2px}
+.chroma div.in{background:var(--acc)}.chroma div.out{background:light-dark(#b9bdd0,#3d4160)}
+.names{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px;font-size:13px;text-align:center;color:var(--soft);margin-top:4px}
+.sub{font-size:14px;color:var(--soft);margin:0 0 8px}
+.rank{list-style:none;margin:0;padding:0}
+.rank li{display:grid;grid-template-columns:6.2em minmax(0,1fr) 3.6em;gap:8px;align-items:center;font-size:15px;padding:3px 0}
+.rank .bar{height:14px;background:var(--acc2);border-radius:3px;position:relative;overflow:hidden}
+.rank .bar i{position:absolute;inset:0 auto 0 0;background:var(--acc);border-radius:3px}
+.rank li:first-child{font-weight:600}
+.rank small{color:var(--soft);font-weight:400;font-size:13px;display:block;line-height:1.2}
+.num{text-align:right;font-variant-numeric:tabular-nums;font-size:14px;color:var(--soft)}
+svg{display:block;width:100%}
+.verdict{margin-top:16px;padding:12px 14px;border-radius:10px;background:var(--bg);font-size:15px}
+.verdict b{color:var(--acc)}
+.note{font-size:13px;color:var(--soft);margin-top:10px}
+.steps{list-style:none;margin:24px 0 0;padding:0;display:grid;gap:0}
+.steps li{display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr);gap:8px 28px;padding:18px 0;border-top:1px solid var(--line)}
+@media(max-width:700px){.steps li{grid-template-columns:minmax(0,1fr)}}
+.steps h3{margin:0;font-size:20px}
+.steps .fig{font-family:Spectral,serif;font-size:22px;color:var(--acc);display:block;margin-top:4px}
+.steps p{margin:0}
+.bars{display:grid;gap:10px;margin-top:12px}
+.brow{display:grid;grid-template-columns:11em minmax(0,1fr);gap:12px;align-items:center;font-size:15px}
+@media(max-width:520px){.brow{grid-template-columns:minmax(0,1fr)}}
+.btrack{display:grid;gap:3px}
+.b{height:20px;border-radius:3px;background:var(--acc);color:#fff;font-size:13px;line-height:20px;padding-left:6px;white-space:nowrap}
+.b.g{background:light-dark(#b9bdd0,#3d4160);color:var(--ink)}
+.key{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:var(--soft);margin-top:10px}
+.key span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px;background:var(--acc)}
+.key span.g::before{background:light-dark(#b9bdd0,#3d4160)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,56px)}
+@media(max-width:800px){.two{grid-template-columns:minmax(0,1fr)}}
+ul.plain{padding-left:1.1em;margin:0}ul.plain li{margin-bottom:.7em;max-width:68ch}
+.ideas{counter-reset:i;list-style:none;padding:0;margin:20px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:18px}
+.ideas li{background:var(--bg);border-radius:12px;padding:18px 20px}
+.ideas h3{margin:0 0 .4em;font-size:20px}
+.ideas .tag{font-size:13px;color:var(--acc);font-weight:600;margin-bottom:6px;display:block}
+.ideas p{margin:0;font-size:15.5px}
+code{font-size:.9em;background:var(--panel);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.alt code{background:var(--bg)}
+footer{font-size:14px;color:var(--soft)}
+@media(prefers-reduced-motion:no-preference){.chroma div,.rank .bar i{transition:height .25s,width .25s}}
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Sections"><a href="#demo">Try it</a><a href="#pipeline">The pipeline</a><a href="#report">The 2011 report</a><a href="#today">Report vs. today's code</a><a href="#weak">Weak spots</a><a href="#next">Where to build</a></nav>
+
+<section class="band" id="demo">
+<div class="wrap hero">
+<div>
+<h1>How KeyFinder hears a key</h1>
+<p class="lede">KeyFinder never listens for melodies or chord changes. It measures how much energy sits on each of the 12 notes across the whole track, then asks which of 24 key "fingerprints" that pattern looks most like.</p>
+<p>That simple idea, tuned carefully for dance music, beat the commercial tools of 2011. It also explains every way it goes wrong: a track that is slightly out of tune, a riff with no third in it, or a song that leans on its relative major.</p>
+<p>The panel is a miniature of the real classifier. It uses the library's own tone profiles, octave weights and spectral-window shape, fed with synthetic notes instead of audio. Try pushing the tuning toward a quarter-tone, or switching to the power-chord riff.</p>
+</div>
+<div class="demo" aria-label="Interactive key classifier">
+<div class="ctl">
+<div><label for="preset">Musical example</label><select id="preset"></select></div>
+<div><label class="chk"><input type="checkbox" id="harm" checked> Include overtones</label></div>
+<div><label for="det">Tuning offset: <span class="val" id="detv"></span></label><input type="range" id="det" min="-50" max="50" step="1" value="0"></div>
+<div><label for="wid">Window width p: <span class="val" id="widv"></span></label><input type="range" id="wid" min="0.4" max="3.8" step="0.1" value="0.8"></div>
+</div>
+<div class="cols">
+<div>
+<p class="sub">Energy per note (all six octaves folded together)</p>
+<div class="chroma" id="chroma"></div>
+<div class="names" id="names"></div>
+<p class="sub" style="margin-top:18px">Spectral windows around A4, with the incoming tone</p>
+<svg id="kern" height="110" role="img" aria-label="Spectral windows around A4 and where a detuned tone lands"></svg>
+</div>
+<div>
+<p class="sub">Best-matching keys (cosine similarity)</p>
+<ol class="rank" id="rank"></ol>
+</div>
+</div>
+<div class="verdict" id="verdict"></div>
+<p class="note">Simplified: pure tones with 1/n overtones and a rough model of FFT blur; real audio adds drums, vocals and noise. Darker bars are notes in the winning key's scale.</p>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="pipeline">
+<div class="wrap">
+<h2>Six steps from audio file to key</h2>
+<p>This is what <code>libkeyfinder</code> does today, step by step, with the actual numbers from the code. For a 44.1 kHz file, the whole track becomes one list of 72 numbers before any key decision is made.</p>
+<ol class="steps">
+<li><div><h3>Make it small</h3><span class="fig">44.1 kHz → 4.4 kHz</span></div><p>Stereo is averaged to mono. A 161-tap low-pass filter cuts everything above about 2 kHz, and then only every 10th sample is kept. Key lives in the notes from deep bass to the top of a soprano's range, so the hi-hats and air go first.</p></li>
+<li><div><h3>Slice into long frames</h3><span class="fig">3.7 s frames, every 0.93 s</span></div><p>The audio is cut into overlapping 16,384-sample frames (about 3.7 seconds each) with a Blackman window, stepping forward a quarter frame at a time. These frames are long on purpose: long enough to tell 32.7 Hz from 34.6 Hz, which is the gap between the lowest two notes.</p></li>
+<li><div><h3>FFT, then note windows</h3><span class="fig">72 bands, C1 to B6</span></div><p>Each frame goes through an FFT, which gives evenly spaced frequencies. Music uses exponentially spaced notes, so a "direct spectral kernel" (Sha'ath's own invention) gathers the FFT energy into one band per note across six octaves. Each band is a little hill-shaped window centered on the exact A440 pitch of that note.</p></li>
+<li><div><h3>Keep the windows narrow</h3><span class="fig">p = 0.8</span></div><p>Each window spans only 80% of a semitone, about ±41 cents, so neighboring notes never bleed into each other. In the report this one parameter gave the largest jump in accuracy. It also makes KeyFinder strict about tuning, which the demo above shows.</p></li>
+<li><div><h3>Average the whole track</h3><span class="fig">1 vector of 72</span></div><p>All frames are averaged into one 72-number summary: how much energy each note in each octave had over the track. Time is thrown away. Loud passages count for more than quiet ones simply because they have more energy.</p></li>
+<li><div><h3>Match 24 fingerprints</h3><span class="fig">cosine similarity</span></div><p>A major and a minor profile (12 numbers each, saying how important each scale degree is) are rotated to all 12 tonics. Each octave is weighted, from 0.40 for the lowest octave to 0.61 for the C4 octave. The key whose profile points in the most similar direction wins. If every score is zero (digital silence), the answer is "silence".</p></li>
+</ol>
+</div>
+</section>
+
+<section class="band" id="report">
+<div class="wrap two">
+<div>
+<h2>What the 2011 report found</h2>
+<p>Ibrahim Sha'ath wrote KeyFinder as his MSc project at Birkbeck. He tuned it on 100 dance tracks from his own DJ sets, keyed by ear and checked by other musicians. The Beatles catalogue (179 songs with published key labels) was used as a check on other genres.</p>
+<p>Scoring used the MIREX scale: 1 point for the right key, 0.5 for a fifth away, 0.3 for the relative key and 0.2 for the parallel key. KeyFinder won clearly on dance music and came last on the Beatles, where tools built for broader music did better.</p>
+<h3>What did not help</h3>
+<ul class="plain">
+<li><b>Tuning correction.</b> Harte's algorithm helped the Beatles but hurt the dance set "significantly", so it was left off.</li>
+<li><b>Splitting the track into sections</b> (by harmonic change, or into 3 or 5 equal parts) made no positive difference.</li>
+<li><b>Correlation instead of cosine.</b> Cosine was consistently better on dance music.</li>
+</ul>
+<p>The tone profile was the biggest factor of all. Published profiles from music psychology (Krumhansl, Temperley, Gómez) suited the Beatles. Sha'ath's adjusted profile suited dance music, which he noted is overwhelmingly in minor keys.</p>
+</div>
+<div>
+<h3 style="margin-top:0">Dance set, 100 tracks</h3>
+<div class="bars" id="b1"></div>
+<div class="key"><span>MIREX score</span><span class="g">Exact matches</span></div>
+<h3>Beatles set, scaled to 100</h3>
+<div class="bars" id="b2"></div>
+<p class="note">From tables 4.2 and 4.3 of the report. Rapid Evolution 2.13 and 3 beta, Mixed In Key 4.1. Beatles MIREX scores divided by 1.79, as in the report. KeyFinder also ran about 2.5× faster than the others on a 5,604-file library.</p>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="today">
+<div class="wrap two">
+<div>
+<h2>The code has moved on from the report</h2>
+<p>The report describes KeyFinder 1.x, a Qt app full of options. Today's <code>libkeyfinder</code> (v2.2.8, maintained by the Mixxx project) keeps only the winning path and has no settings at all. The constants are compiled in.</p>
+<ul class="plain">
+<li><b>Profiles are 72 numbers, not 12.</b> The 12-note profile is multiplied by a per-octave weight. Mathematically this is the same as folding the six octaves into 12 notes with those weights and then matching. The bass octave (C1–B1) counts 0.40, the C4 octave 0.61.</li>
+<li><b>The profile numbers changed.</b> They no longer match the report's Figure 2.8. The major tonic is 7.24 and the minor tonic 7.00, and the minor profile gives a strong 4th degree. The code doesn't say where they came from; they look like a later fit to data.</li>
+<li><b>The filter is computed, not hard-coded.</b> It is a windowed-sinc low-pass at about 2 kHz, built for any sample rate. 48 kHz files are decimated by 11 instead of 10.</li>
+<li><b>Streaming input.</b> A progressive API lets Mixxx feed audio in chunks as it decodes.</li>
+</ul>
+</div>
+<div>
+<h3 style="margin-top:0">Removed from the report's version</h3>
+<ul class="plain">
+<li>The classic constant-Q transform and the Goertzel transform</li>
+<li>Both tuning algorithms (3 or 5 bins per semitone)</li>
+<li>Segmentation: harmonic change detection and equal splits</li>
+<li>Correlation scoring; the Krumhansl, Temperley and Gómez profiles</li>
+<li>User-editable profiles and parameters (only an API call for custom profiles remains)</li>
+</ul>
+<h3>How it reaches your library</h3>
+<p><code>keyfinder-cli</code> decodes any file with FFmpeg into 16-bit samples, calls <code>keyOfAudio</code>, and prints one key, or nothing for silence. <code>djtools</code> calls that CLI and retries through a 16-bit WAV conversion when decoding fails. The only output is the key: no scores, no second choice, no confidence.</p>
+</div>
+</div>
+</section>
+
+<section class="band" id="weak">
+<div class="wrap">
+<h2>Where it goes wrong, and why</h2>
+<div class="two">
+<ul class="plain">
+<li><b>Tuning.</b> The windows are pinned to A440 and only ±41 cents wide. Up to about ±20 cents off, nothing much changes. Toward a quarter-tone, mid and high notes start landing in the gaps between windows, and only the blurry bass still registers. This affects records pitched on the deck or in mastering, old vinyl rips, and "432 Hz" productions (32 cents flat).</li>
+<li><b>Relative and fifth confusions.</b> A minor and C major share every note; only the weighting of the tonic tells them apart. A track that sits on its relative major chord a lot can flip. Bass overtones add more energy on the fifth, and the 5th overtone of a root adds a major third.</li>
+<li><b>No third, no mode.</b> Power-chord riffs, drones and many techno bass lines never state major or minor, but KeyFinder must pick one. Dorian, Phrygian and other modes common in dance music are forced into major or minor.</li>
+</ul>
+<ul class="plain">
+<li><b>One key per track.</b> Time is averaged away. Key changes, tonal intros over a different-key body, and long drum-only outros are all blended together.</li>
+<li><b>Loud beats quiet, noise counts.</b> Raw magnitudes are averaged, so a loud drop outweighs a quiet melodic breakdown. Drums and atonal rap vocals spread energy across all 12 notes, which flattens the pattern. The report noted that hip-hop was hard for this reason.</li>
+<li><b>No confidence.</b> A near-tie between Am and C looks exactly like a clear win. The scores exist inside the classifier but are thrown away.</li>
+<li><b>Thin evidence.</b> The defaults were chosen on 100 tracks from one DJ's 2011 crates, a limitation the report itself calls its least satisfactory aspect.</li>
+</ul>
+</div>
+<p class="note">Small code note: in streaming mode the low-pass filter's memory is cleared at the start of every chunk. The first 160 samples of each chunk are filtered as if preceded by silence. The effect on the key should be tiny, but a fix would be one line.</p>
+</div>
+</section>
+
+<section class="band alt" id="next">
+<div class="wrap">
+<h2>Where we could build on it</h2>
+<p>These are in the order I'd do them. Most are cheap because the pipeline is small and fast, and each can be checked against real tracks before it is kept.</p>
+<ol class="ideas">
+<li><span class="tag">Do first</span><h3>A test bench</h3><p>Every change needs a score. Use public dance sets with labels: GiantSteps Key (604 Beatport previews) and the larger GiantSteps MTG Key set (about 1,500). Add a few hundred of our own tracks whose keys are checked by ear. Report exact matches, MIREX and "Camelot-compatible" for KeyFinder, rekordbox and every variant.</p></li>
+<li><span class="tag">Cheap, no risk</span><h3>Return scores and a confidence</h3><p>Expose all 24 scores and the gap between first and second. djtools could then flag close calls (Am vs. C, Am vs. Em) for a quick listen, instead of trusting every answer equally.</p></li>
+<li><span class="tag">Cheap</span><h3>Tuning estimate</h3><p>One extra pass at 3 bands per semitone finds how far the track sits from A440; then the windows shift to match. The report saw this hurt in 2011, so it should only switch on past roughly 15 cents and must earn its place on the bench.</p></li>
+<li><span class="tag">Medium</span><h3>Better frame weighting</h3><p>Compress magnitudes (log or square root) so loud drops don't dominate. Down-weight frames that are mostly drums or noise, using harmonic/percussive separation or a simple flatness test. This targets hip-hop and drum-heavy intros.</p></li>
+<li><span class="tag">Medium</span><h3>Refit the profiles</h3><p>Keep the architecture but refit the 12+12 profile numbers and 6 octave weights on thousands of labeled tracks instead of 100. Optionally add mode profiles or an explicit "ambiguous" answer. It stays tiny, fast and explainable.</p></li>
+<li><span class="tag">Bigger</span><h3>Keys per section</h3><p>Instead of one average, classify each phrase. rekordbox already gives us phrase boundaries (intro, verse, chorus, outro). The result could be "intro in Fm, body in Ab", which matters most for mixing in and out.</p></li>
+<li><span class="tag">Benchmark</span><h3>Compare to a learned model</h3><p>Published neural key classifiers, trained on the same dance data, are the modern baseline. Running one on the bench tells us how much headroom is left, and whether to tune KeyFinder or use both and compare.</p></li>
+</ol>
+</div>
+</section>
+
+<footer class="band">
+<div class="wrap">
+<p>Sources: Ibrahim Sha'ath, <a href="https://www.ibrahimshaath.co.uk/keyfinder/KeyFinder.pdf">Estimation of key in digital music recordings</a> (MSc report, Birkbeck, 2011); <a href="https://github.com/mixxxdj/libkeyfinder">libkeyfinder</a> 2.2.8 source (<code>constants.cpp</code>, <code>chromatransform.cpp</code>, <code>toneprofiles.cpp</code>, <code>keyclassifier.cpp</code>, <code>keyfinder.cpp</code>); <a href="https://github.com/evanpurkhiser/keyfinder-cli">keyfinder-cli</a>.</p>
+</div>
+</footer>
+
+<script>
+{
+const MAJ=[7.23900502618145,3.50351166725159,3.58445177536649,2.84511816478676,5.8189889211855,4.55865057415321,2.44778850545507,6.9947319214683,3.39106613673505,4.55614256655143,4.07392666663524,4.45932757378887];
+const MIN=[7.00255045060284,3.14360279015997,4.35904319714963,5.40418120718934,3.67234420879306,4.08971184917798,3.90791435991554,6.19960288562316,3.63424625625277,2.87241191079876,5.35467999794543,3.83242038595048];
+const OW=[0.3999726755,0.556344252483006,0.524966363451435,0.608475483842777,0.5989811568,0.49072435317961];
+const NN=['C','D♭','D','E♭','E','F','G♭','G','A♭','A','B♭','B'];
+const SR=44100/10,N=16384,BIN=SR/N;
+const band=b=>32.7031956625748*2**(b/12);
+const camelot=(t,minor)=>{const r=minor?(t+3)%12:t;return(((r*7)%12+7)%12+1)+(minor?'A':'B')};
+const kname=(t,minor)=>NN[t]+(minor?'m':'');
+// chords as MIDI notes; [notes, weight]
+const ch={Am:[57,60,64],F:[53,57,60],C:[60,64,67],G:[55,59,62],Dm:[50,53,57]};
+const P=[
+ {id:'amin',name:'Minor groove: Am–F–C–G',tonic:9,minor:true,parts:[[ch.Am,3],[ch.F,1],[ch.C,1],[ch.G,1],[[33],3],[[29],1],[[36],1],[[31],1],[[69,72,76,69],.5]]},
+ {id:'cmaj',name:'Pop: C–G–Am–F (same chords)',tonic:0,minor:false,parts:[[ch.C,2],[ch.G,1],[ch.Am,1],[ch.F,1],[[36],2],[[31],1],[[33],1],[[29],1],[[76,79,72],.5]]},
+ {id:'acid',name:'Acid bass line in F minor',tonic:5,minor:true,parts:[[[29],3],[[32],1],[[36],1.5],[[39],1],[[41],1.5],[[44],.6],[[48],.5]]},
+ {id:'power',name:'Power-chord riff on A (no third)',tonic:9,minor:true,parts:[[[45,52,57],2],[[50,57,62],1],[[43,50,55],1],[[33],2],[[38],1],[[31],1]]}
+];
+const $=id=>document.getElementById(id);
+const sel=$('preset');
+sel.innerHTML=P.map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+$('names').innerHTML=NN.map(n=>`<span>${n}</span>`).join('');
+const lobe=[-3,-2,-1,0,1,2,3].map(k=>({d:k*BIN,w:Math.cos(k/4*Math.PI/2)**2}));
+function chromaOf(p,det,wid,harm){
+ const Q=wid*(2**(1/12)-1),x=new Array(72).fill(0),amp={};
+ for(const [ns,w] of p.parts)for(const m of ns)amp[m]=(amp[m]||0)+w;
+ for(const m in amp){
+  const f0=440*2**((m-69)/12)*2**(det/1200);
+  for(let h=1;h<=(harm?6:1);h++){
+   const f=f0*h,a=amp[m]/h;
+   for(let b=0;b<72;b++){
+    const c=band(b),W=c*Q,lo=c-W/2;
+    if(f<lo-1||f>lo+W+1)continue;
+    let s=0;
+    for(const l of lobe){const u=(f+l.d-lo)/W;if(u>0&&u<1)s+=l.w*(1-Math.cos(2*Math.PI*u))/2}
+    x[b]+=a*s/wid;
+   }
+  }
+ }
+ return x;
+}
+function scores(x){
+ const out=[];
+ for(const minor of [false,true]){
+  const pr=minor?MIN:MAJ;
+  for(let t=0;t<12;t++){
+   let dot=0,pn=0,xn=0;
+   for(let o=0;o<6;o++)for(let s=0;s<12;s++){const v=OW[o]*pr[((s-t)%12+12)%12],y=x[o*12+s];dot+=v*y;pn+=v*v;xn+=y*y}
+   out.push({t,minor,s:pn&&xn?dot/Math.sqrt(pn*xn):0});
+  }
+ }
+ return out.sort((a,b)=>b.s-a.s);
+}
+function rel(k,p){
+ const d=((k.t-p.tonic)%12+12)%12;
+ if(k.minor===p.minor){if(d===0)return 'the intended key';if(d===7)return 'a fifth above';if(d===5)return 'a fifth below'}
+ else{if(d===0)return 'parallel '+(k.minor?'minor':'major');if(p.minor&&!k.minor&&d===3)return 'relative major';if(!p.minor&&k.minor&&d===9)return 'relative minor'}
+ return '';
+}
+const scale=(t,minor)=>(minor?[0,2,3,5,7,8,10]:[0,2,4,5,7,9,11]).map(i=>(i+t)%12);
+function draw(){
+ const p=P.find(q=>q.id===sel.value),det=+$('det').value,wid=+$('wid').value,harm=$('harm').checked;
+ $('detv').textContent=(det>0?'+':'')+det+' cents';
+ $('widv').textContent=wid.toFixed(1)+(Math.abs(wid-.8)<.05?' (KeyFinder)':Math.abs(wid-3.8)<.05?' (classic CQT)':'');
+ const x=chromaOf(p,det,wid,harm),r=scores(x),top=r[0];
+ const fold=NN.map((_,s)=>OW.reduce((a,w,o)=>a+w*x[o*12+s],0)),mx=Math.max(...fold);
+ const sc=scale(top.t,top.minor),total=fold.reduce((a,b)=>a+b,0);
+ $('chroma').innerHTML=fold.map((v,s)=>`<div class="${sc.includes(s)?'in':'out'}" style="height:${mx>0?v/mx*100:0}%" title="${NN[s]}"></div>`).join('');
+ const lo=r[23].s,hi=top.s;
+ $('rank').innerHTML=total<1e-9?'<li>Silence: no energy landed in any window</li>':r.slice(0,6).map(k=>{const rl=rel(k,p);return `<li><span>${kname(k.t,k.minor)} <small>${camelot(k.t,k.minor)}${rl?' · '+rl:''}</small></span><span class="bar"><i style="width:${hi>lo?(k.s-lo)/(hi-lo)*100:0}%"></i></span><span class="num">${k.s.toFixed(3)}</span></li>`}).join('');
+ const gap=r[0].s-r[1].s,ok=top.t===p.tonic&&top.minor===p.minor,rl=rel(top,p);
+ let v;
+ if(total<1e-9)v='Every note fell between the windows. KeyFinder would report silence.';
+ else if(p.id==='power')v=`Winner: <b>${kname(top.t,top.minor)}</b>. The riff never plays a third, so major vs. minor comes from overtones and the profile's leanings, not from the music. The margin over second place is ${gap.toFixed(3)}.`;
+ else if(ok)v=`Correct: <b>${kname(top.t,top.minor)}</b>, ahead of ${kname(r[1].t,r[1].minor)} by ${gap.toFixed(3)}. ${gap<.01?'That margin is razor thin: a small change in the mix could flip it.':'A margin like this is fairly safe.'}`;
+ else v=`Wrong: <b>${kname(top.t,top.minor)}</b>${rl?' ('+rl+')':''} instead of ${kname(p.tonic,p.minor)}. ${Math.abs(det)>20?'The detuning has pushed notes out of their windows.':/relative/.test(rl)?'Both keys use exactly the same seven notes; only how much the tonic is stressed tells them apart.':''}`;
+ $('verdict').innerHTML=v;
+ drawKern(det,wid);
+}
+const svg=$('kern');
+function drawKern(det,wid){
+ const w=svg.clientWidth||400,h=110,Q=wid*(2**(1/12)-1),X=c=>(c+250)/500*w;
+ const cs=getComputedStyle(document.body),col=getComputedStyle(svg).getPropertyValue('--acc')||'#1d2bd8';
+ let paths='';
+ for(const k of [-2,-1,0,1,2]){
+  const c=440*2**(k/12),W=c*Q,lo=c-W/2;let d='';
+  for(let i=0;i<=60;i++){const f=lo+W*i/60,cent=1200*Math.log2(f/440),y=h-22-(1-Math.cos(2*Math.PI*i/60))/2*70;d+=(i?'L':'M')+X(cent).toFixed(1)+' '+y.toFixed(1)}
+  paths+=`<path d="${d}" fill="none" stroke="var(--acc)" stroke-width="2" opacity="${k===0?1:.45}"/>`;
+  paths+=`<text x="${X(k*100)}" y="${h-4}" text-anchor="middle" font-size="12" fill="var(--soft)">${['G4','A♭4','A4','B♭4','B4'][k+2]}</text>`;
+ }
+ paths+=`<line x1="${X(det)}" x2="${X(det)}" y1="6" y2="${h-22}" stroke="var(--warn)" stroke-width="2.5"/><text x="${Math.min(Math.max(X(det),40),w-40)}" y="14" text-anchor="middle" font-size="12" fill="var(--warn)">tone</text>`;
+ paths+=`<line x1="0" x2="${w}" y1="${h-22}" y2="${h-22}" stroke="var(--line)"/>`;
+ svg.setAttribute('viewBox',`0 0 ${w} ${h}`);svg.innerHTML=paths;
+}
+for(const id of ['preset','det','wid','harm'])$(id).addEventListener('input',draw);
+const ro=new ResizeObserver(draw);ro.observe(svg);
+draw();
+// report bars
+const D1=[['Rapid Evolution 2',50.9,39],['Rapid Evolution 3β',46.2,36],['Mixed In Key 4.1',62.1,51],['KeyFinder',68.6,59]];
+const D2=[['Rapid Evolution 2',132.8,118],['Rapid Evolution 3β',137.9,124],['Mixed In Key 4.1',104.0,79],['KeyFinder',103.7,83]];
+const bars=(d,k)=>d.map(([n,m,e])=>{const a=m/k,b=e/k;return `<div class="brow"><span>${n}</span><div class="btrack"><div class="b" style="width:${a}%">${a.toFixed(1)}</div><div class="b g" style="width:${b}%">${b.toFixed(0)}</div></div></div>`}).join('');
+$('b1').innerHTML=bars(D1,1);$('b2').innerHTML=bars(D2,1.79);
+}
+</script>
+</body>
+</html>
